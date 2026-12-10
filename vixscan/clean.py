@@ -59,21 +59,28 @@ def find_bad_prints(fut:pd.DataFrame, vix:pd.Series) -> pd.DataFrame:
   ratio = fut.settle/fut.date.map(vix)
   return fut[revert | (ratio < VIX_RATIO[0]) | (ratio > VIX_RATIO[1])]
 
-def clean_vix(cfg:Config, cal:pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
+# the index history runs back past the first future, so it gets its own stretch of the calendar. a session the file lacks must be listed
+def clean_vix(cfg:Config, last_year:int) -> tuple[pd.DataFrame, dict]:
   df = pd.read_csv(cfg.raw/"VIX_History.csv")
   if list(df.columns) != ["DATE", "OPEN", "HIGH", "LOW", "CLOSE"]: raise DataError(f"VIX_History.csv: unexpected columns {list(df.columns)}")
   df = df.set_axis(["date", "open", "high", "low", "close"], axis=1).assign(date=lambda x: pd.to_datetime(x.date, format="%m/%d/%Y"))
   if df.date.duplicated().any() or not df.date.is_monotonic_increasing: raise DataError("VIX_History.csv: dates are duplicated or out of order")
-  off = df[~df.date.isin(cal) & (df.date >= cal[0])]
+  cal = sessions(cfg.data.calendar, f"{min(df.date.iloc[0].year, cfg.data.futures_start_year)}-01-01", f"{last_year+1}-12-31")
+  off = df[~df.date.isin(cal)]
   df = df[df.date.isin(cal)].reset_index(drop=True)
   if not len(df): raise DataError("VIX_History.csv: no rows on exchange sessions")
-  if len(missing:=cal[(cal >= df.date.iloc[0]) & (cal <= df.date.iloc[-1])].difference(pd.DatetimeIndex(df.date))):
-    raise DataError(f"VIX index has no row for sessions {list(missing.date)[:10]}")
-  if (df.date < pd.Timestamp(cfg.data.required_from)).sum() < cfg.signal.median_window:
-    raise DataError(f"VIX history starts {df.date.iloc[0].date()}, too late for a {cfg.signal.median_window}-session median")
+  known = pd.DatetimeIndex([pd.Timestamp(d) for d in cfg.data.vix_missing_sessions])
+  missing = cal[(cal >= df.date.iloc[0]) & (cal <= df.date.iloc[-1])].difference(pd.DatetimeIndex(df.date))
+  if len(new:=missing.difference(known)):
+    raise DataError(f"VIX index has no row for sessions {list(new.date)[:10]}, list in data.vix_missing_sessions if real")
+  if len(stale:=known[(known >= df.date.iloc[0]) & (known <= df.date.iloc[-1])].difference(missing)):
+    raise DataError(f"data.vix_missing_sessions lists sessions the VIX file has: {list(stale.date)}")
+  if (df.date < pd.Timestamp(cfg.data.required_from)).sum() < cfg.data.min_vix_history:
+    raise DataError(f"VIX history starts {df.date.iloc[0].date()}, fewer than data.min_vix_history sessions before {cfg.data.required_from}")
   if df[["open", "high", "low", "close"]].isna().any().any() or (df.close <= 0).any():
     raise DataError("VIX_History.csv: missing or non-positive prices")
-  return df, {"rows": len(df), "first": df.date.iloc[0], "last": df.date.iloc[-1], "off_calendar_rows_dropped": len(off)}
+  return df, {"rows": len(df), "first": df.date.iloc[0], "last": df.date.iloc[-1], "off_calendar_rows_dropped": len(off),
+              "listed_missing_sessions": len(missing)}
 
 def clean_futures(cfg:Config, cal:pd.DatetimeIndex, vix:pd.DataFrame) -> tuple[pd.DataFrame, dict]:
   names = sorted(p.name for p in cfg.raw.glob("*.csv") if ARCHIVE_RE.match(p.name) or LISTED_RE.match(p.name))
@@ -164,7 +171,7 @@ def clean(cfg:Config) -> dict:
   if not years: raise DataError(f"no futures files in {cfg.raw}")
   last_year = max(years)
   cal = sessions(cfg.data.calendar, f"{cfg.data.futures_start_year}-01-01", f"{last_year+1}-12-31")
-  vix, qv = clean_vix(cfg, cal)
+  vix, qv = clean_vix(cfg, last_year)
   fut, qf = clean_futures(cfg, cal, vix)
   spy, qs = clean_spy(cfg, cal, vix, min(vix.date.iloc[-1], fut.date.max()))
   cfg.clean.mkdir(parents=True, exist_ok=True)

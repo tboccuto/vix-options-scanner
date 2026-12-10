@@ -7,6 +7,7 @@ from vixscan.curve import build_curve
 from vixscan.fetch import fetch, verify_raw, read_manifest
 from vixscan.helpers import DataError, sha256
 from vixscan.sessions import vx_expiry, third_friday, sessions_until
+from vixscan.strategies import REGISTRY, load_spec, parse_spec, spec_names
 from test.helpers import REPO, CAL, make_config, synth, raw_files, write_raw, futures_csv, futures_name
 
 D = datetime.date
@@ -104,6 +105,20 @@ class TestClean(unittest.TestCase):
     with self.assertRaises(DataError): clean(self.cfg)
   def test_missing_vix_session_fails(self):
     with self.assertRaises(DataError): self.run_clean(vix=self.vix[self.vix.date != "2018-09-04"])
+  def test_missing_vix_session_before_the_futures_passes_only_when_listed(self):
+    gap, vix = D(2017, 9, 5), self.vix[self.vix.date != "2017-09-05"]
+    with self.assertRaises(DataError) as e: self.run_clean(vix=vix)
+    self.assertIn("2017, 9, 5", str(e.exception))
+    listed = make_config(tempfile.mkdtemp(), data__required_from=D(2018, 6, 1), data__bad_prints=[], data__futures_only_sessions=[],
+                         data__vix_missing_sessions=[gap])
+    self.assertEqual(self.run_clean(listed, vix=vix)["vix"]["listed_missing_sessions"], 1)
+    self.assertNotIn(pd.Timestamp(gap), set(load(listed, "vix").date))
+    with self.assertRaises(DataError): self.run_clean(listed)
+  def test_too_little_vix_history_fails(self):
+    self.assertEqual(self.run_clean()["vix"]["rows"], len(self.vix))
+    short = make_config(tempfile.mkdtemp(), data__required_from=D(2018, 6, 1), data__bad_prints=[], data__futures_only_sessions=[],
+                        data__min_vix_history=301)
+    with self.assertRaises(DataError): self.run_clean(short)
   def test_vix_rows_on_holidays_are_dropped(self):
     extra = pd.DataFrame({"date": [pd.Timestamp("2018-12-25")], "open": [15.0], "high": [15.0], "low": [15.0], "close": [15.0]})
     q = self.run_clean(vix=pd.concat([self.vix, extra]).sort_values("date"))
@@ -256,44 +271,100 @@ class TestConfig(unittest.TestCase):
     return yaml.safe_load((REPO/"config.yaml").read_text())
   def test_repo_config_matches_the_spec(self):
     cfg = load_config(REPO/"config.yaml")
-    self.assertEqual((cfg.signal.vix_level, cfg.signal.median_mult, cfg.signal.median_window, cfg.signal.arm_expiry_sessions,
-                      cfg.signal.upward_closes), (25.0, 1.5, 252, 60, 2))
-    self.assertEqual((cfg.trade.min_calendar_days, cfg.trade.max_hold_sessions, cfg.trade.multiplier, cfg.trade.tick, cfg.curve.f1_min_sessions),
-                     (35, 15, 100.0, 0.05, 5))
+    p = load_spec(cfg, "post_spike").params
+    self.assertEqual((p.vix_level, p.median_mult, p.median_window, p.arm_expiry_sessions, p.upward_closes, p.max_hold_sessions),
+                     (25.0, 1.5, 252, 60, 2, 15))
+    self.assertEqual((cfg.trade.min_calendar_days, cfg.trade.multiplier, cfg.trade.tick, cfg.curve.f1_min_sessions), (35, 100.0, 0.05, 5))
     self.assertEqual((cfg.costs.round_trip, cfg.costs.stress_round_trip), (12.0, 24.0))
     self.assertEqual((cfg.period("dev").start, cfg.period("dev").end, cfg.holdout.start, cfg.holdout.end),
                      (D(2007, 1, 1), D(2014, 12, 31), D(2015, 1, 1), D(2026, 11, 30)))
-    self.assertEqual((cfg.evaluate.n_random, cfg.evaluate.min_trades, cfg.evaluate.min_positive_grid, len(cfg.grid_points())), (10000, 15, 22, 27))
-    self.assertEqual(cfg.grid_points()[13], (25.0, 2, 15))
+    spec = load_spec(cfg, "post_spike")
+    self.assertEqual((cfg.evaluate.n_random, cfg.evaluate.min_trades, spec.min_positive_grid, len(spec.grid_points())), (10000, 15, 22, 27))
+    self.assertEqual(spec.grid_points()[13], {"vix_level": 25.0, "upward_closes": 2, "max_hold_sessions": 15})
+    self.assertEqual(spec.grid_points()[13], spec.primary())
     self.assertEqual(cfg.options.max_debit, 50.0)
   def test_digest_tracks_content_not_location(self):
     a, b = parse_config(self.doc(), REPO), parse_config(self.doc(), REPO/"elsewhere")
     self.assertEqual(a.digest, b.digest)
     doc = self.doc()
-    doc["signal"]["vix_level"] = 30.0
+    doc["costs"]["round_trip"] = 13.0
     self.assertNotEqual(parse_config(doc, REPO).digest, a.digest)
-  def test_with_params_changes_only_what_is_asked(self):
-    cfg = load_config(REPO/"config.yaml")
-    g = cfg.with_params(vix_level=30.0, max_hold_sessions=20)
-    self.assertEqual((g.signal.vix_level, g.signal.upward_closes, g.trade.max_hold_sessions, g.costs.round_trip), (30.0, 2, 20, 12.0))
-    self.assertEqual(g.digest, cfg.digest)
   def test_bad_configs_are_rejected(self):
     def broken(fn):
       doc = self.doc()
       fn(doc)
       with self.assertRaises(ValueError): parse_config(doc, REPO)
-    broken(lambda d: d["signal"].pop("vix_level"))
-    broken(lambda d: d["signal"].update(extra=1))
+    broken(lambda d: d["trade"].pop("tick"))
+    broken(lambda d: d["trade"].update(extra=1))
     broken(lambda d: d.update(extra={}))
-    broken(lambda d: d["signal"].update(upward_closes=2.5))
-    broken(lambda d: d["signal"].update(upward_closes=True))
-    broken(lambda d: d["signal"].update(vix_level="25"))
+    broken(lambda d: d.update(signal={"vix_level": 25.0}))
+    broken(lambda d: d["evaluate"].update(n_random=2.5))
+    broken(lambda d: d["evaluate"].update(n_random=True))
+    broken(lambda d: d["costs"].update(round_trip="12"))
     broken(lambda d: d["periods"].update(holdout=[D(2014, 6, 1), D(2026, 11, 30)]))
-    broken(lambda d: d["grid"].update(vix_level=[22.0, 30.0]))
-    broken(lambda d: d["grid"].update(max_hold_sessions=[10, 15, 40]))
     broken(lambda d: d["costs"].update(stress_round_trip=6.0))
     broken(lambda d: d["data"].update(bad_prints=["no-date"]))
-    broken(lambda d: d["evaluate"].update(min_positive_grid=28))
+    broken(lambda d: d["data"].update(min_vix_history=-1))
+
+class TestSpec(unittest.TestCase):
+  @classmethod
+  def setUpClass(cls): cls.cfg = load_config(REPO/"config.yaml")
+  def doc(self, name="post_spike"):
+    import yaml
+    return yaml.safe_load((REPO/"strategies"/f"{name}.yaml").read_text())
+  def test_every_spec_file_names_a_registered_kind(self):
+    self.assertEqual(spec_names(self.cfg), sorted(p.stem for p in (REPO/"strategies").glob("*.yaml")))
+    for name in spec_names(self.cfg):
+      spec = load_spec(self.cfg, name)
+      self.assertIs(spec.strategy, REGISTRY[spec.kind])
+      self.assertEqual(set(spec.grid) - set(spec.strategy.grid_axes), set())
+      self.assertIn(spec.primary(), spec.grid_points())
+    with self.assertRaises(ValueError): load_spec(self.cfg, "no_such_strategy")
+  def test_digest_tracks_the_spec_and_the_shared_config(self):
+    a = parse_spec("post_spike", self.doc(), self.cfg)
+    self.assertEqual(a.digest, parse_spec("post_spike", self.doc(), self.cfg).digest)
+    self.assertEqual(a.digest, parse_spec("renamed", self.doc(), self.cfg).digest)
+    doc = self.doc()
+    doc["params"]["median_mult"] = 1.6
+    self.assertNotEqual(parse_spec("post_spike", doc, self.cfg).digest, a.digest)
+    doc = self.doc()
+    doc["grid"]["vix_level"] = [22.0, 25.0, 30.0, 35.0]
+    self.assertNotEqual(parse_spec("post_spike", doc, self.cfg).digest, a.digest)
+    import yaml
+    shared = yaml.safe_load((REPO/"config.yaml").read_text())
+    shared["costs"]["round_trip"] = 13.0
+    self.assertNotEqual(parse_spec("post_spike", self.doc(), parse_config(shared, REPO)).digest, a.digest)
+  def test_with_params_changes_only_what_is_asked(self):
+    spec = load_spec(self.cfg, "post_spike")
+    g = spec.with_params(vix_level=30.0, max_hold_sessions=20)
+    self.assertEqual((g.params.vix_level, g.params.upward_closes, g.params.max_hold_sessions), (30.0, 2, 20))
+    self.assertEqual((g.digest, spec.params.vix_level), (spec.digest, 25.0))
+  def test_bad_specs_are_rejected(self):
+    def broken(fn, name="post_spike"):
+      doc = self.doc(name)
+      fn(doc)
+      with self.assertRaises(ValueError): parse_spec(name, doc, self.cfg)
+    broken(lambda d: d.update(kind="no_such_kind"))
+    broken(lambda d: d.pop("title"))
+    broken(lambda d: d.update(title=" "))
+    broken(lambda d: d.update(notes="extra"))
+    broken(lambda d: d["params"].pop("vix_level"))
+    broken(lambda d: d["params"].update(extra=1))
+    broken(lambda d: d["params"].update(upward_closes=2.5))
+    broken(lambda d: d["params"].update(upward_closes=True))
+    broken(lambda d: d["params"].update(vix_level="25"))
+    broken(lambda d: d["params"].update(median_window=253))
+    broken(lambda d: d["grid"].update(vix_level=[22.0, 30.0]))
+    broken(lambda d: d["grid"].update(vix_level=[22.0, 25.0, 25.0]))
+    broken(lambda d: d["grid"].update(vix_level=25.0))
+    broken(lambda d: d["grid"].update(median_mult=[1.5]))
+    broken(lambda d: d["grid"].update(max_hold_sessions=[10, 15, 40]))
+    broken(lambda d: d.update(min_positive_grid=28))
+    broken(lambda d: d.update(min_positive_grid=0))
+    broken(lambda d: d["params"].update(fit_end=D(2007, 1, 3)), "premium_sign")
+    broken(lambda d: d["params"].update(fit_start=D(2004, 1, 2)), "premium_sign")
+    broken(lambda d: d["params"].update(ar=0, ma=0), "premium_sign")
+    broken(lambda d: d["params"].update(fit_end="2003-12-31"), "premium_sign")
 
 if __name__ == "__main__":
   unittest.main()

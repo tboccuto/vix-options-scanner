@@ -1,0 +1,14 @@
+kind: post_spike
+title: Short after a spike once the curve slopes upward
+params:
+  vix_level: 25.0
+  median_mult: 1.5
+  median_window: 252
+  arm_expiry_sessions: 60
+  upward_closes: 2
+  max_hold_sessions: 15
+grid:
+  vix_level: [22.0, 25.0, 30.0]
+  upward_closes: [1, 2, 3]
+  max_hold_sessions: [10, 15, 20]
+min_positive_grid: 22

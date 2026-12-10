@@ -6,7 +6,9 @@ from vixscan import black76
 from vixscan.config import Config
 from vixscan.curve import build_curve, contract_table
 from vixscan.helpers import DataError
-from vixscan.spike_signal import run_signal, ARMED, PENDING, OPEN
+from vixscan.strategies import Spec
+from vixscan.strategies.base import ARMED, PENDING, OPEN
+from vixscan.strategies.post_spike import run_signal
 
 FINDING_COLS = ["kind", "root", "expiry", "legs", "edge", "fees", "net", "needs_margin", "note"]
 SPREAD_COLS = ["root", "expiry", "k_long", "k_short", "width", "debit", "cost", "fees", "fees_pct", "max_gain", "reward_risk", "breakeven", "iv_long"]
@@ -174,15 +176,16 @@ class Status:
   armed_on:pd.Timestamp|None; arm_sessions_left:int|None; signal_date:pd.Timestamp|None; entry_date:pd.Timestamp|None # noqa: E702
   contract:str|None; contract_expiry:pd.Timestamp|None; contract_settle:float|None # noqa: E702
 
-# where the state machine stands on the latest session. it reads settles and the calendar only, no trade P&L, so it needs no holdout unlock
-def status(cfg:Config, fut:pd.DataFrame, vix:pd.DataFrame) -> Status:
+# where a post_spike state machine stands on the latest session. it reads settles and the calendar only, no trade P&L, so it needs no unlock
+def status(cfg:Config, spec:Spec, fut:pd.DataFrame, vix:pd.DataFrame) -> Status:
+  if spec.kind != "post_spike": raise ValueError(f"the option scan follows a post_spike strategy, {spec.name} is {spec.kind}")
   curve = build_curve(cfg, fut, vix)
-  days, schedule = run_signal(cfg, curve, vix)
+  days, schedule = run_signal(spec.params, curve, vix)
   last, c, n = days.iloc[-1], curve.iloc[-1], len(days)
   armed_on = left = signal_date = entry_date = contract = expiry = settle = None
   if last.state == ARMED:
     arm_i = int(np.flatnonzero(days.spike.to_numpy())[-1])
-    armed_on, left = days.date.iloc[arm_i], cfg.signal.arm_expiry_sessions - (n-1-arm_i)
+    armed_on, left = days.date.iloc[arm_i], spec.params.arm_expiry_sessions - (n-1-arm_i)
   if last.state in (PENDING, OPEN):
     tr = schedule.iloc[-1]
     signal_date, entry_date = tr.signal_date, (tr.entry_date if tr.entry_date == tr.entry_date else None)

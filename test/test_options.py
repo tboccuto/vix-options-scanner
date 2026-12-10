@@ -4,7 +4,7 @@ from vixscan import black76
 from vixscan.chain import parse_symbol, load_cboe_json, load_csv, load_chain
 from vixscan.helpers import DataError
 from vixscan.scanner import prepare, forwards, arbitrage, smile, smile_findings, put_spreads, spread_history, judge_spreads, scan, status
-from test.helpers import make_config, synth
+from test.helpers import make_config, make_spec, synth
 
 ASOF, EXPIRY = pd.Timestamp("2026-12-09"), pd.Timestamp("2027-01-20")
 
@@ -212,12 +212,13 @@ class TestStatus(unittest.TestCase):
       vix, regime = np.full(n, 15.0), np.ones(n, dtype=int)
       for i, ch in enumerate(tail, n-len(tail)): vix[i], regime[i] = (40.0, -1) if ch == "S" else (15.0, 1 if ch == "U" else 0)
       fut, v = synth("2018-06-01", "2018-12-31", vix, regime)
-      st = status(cfg, fut, v)
+      st = status(cfg, make_spec(cfg), fut, v)
       self.assertEqual((st.state, st.asof), (state, pd.Timestamp("2018-12-31")))
       if state == "armed": self.assertEqual((st.armed_on, st.arm_sessions_left), (pd.Timestamp("2018-12-26"), 57))
       if state in ("pending", "open"):
         self.assertEqual((st.signal_date, st.contract), (pd.Timestamp("2018-12-31") if state == "pending" else pd.Timestamp("2018-12-28"), "G19"))
         self.assertGreaterEqual((st.contract_expiry - pd.Timestamp("2018-12-31")).days, 35)
+    with self.assertRaises(ValueError): status(cfg, make_spec(cfg, "premium_sign"), fut, v)
 
 if __name__ == "__main__":
   unittest.main()
