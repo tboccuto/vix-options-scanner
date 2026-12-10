@@ -1,7 +1,7 @@
 [project]
 name = "vixscan"
 version = "0.1.0"
-description = "Post-spike VIX futures signal backtest and VIX option mispricing scanner"
+description = "VIX futures strategy backtests and VIX option mispricing scanner"
 requires-python = ">=3.11"
 dependencies = ["numpy", "pandas", "scipy", "pyarrow", "pyyaml", "matplotlib", "exchange_calendars"]
 
@@ -18,7 +18,7 @@ requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["vixscan"]
+packages = ["vixscan", "vixscan.strategies"]
 
 [tool.setuptools.package-data]
 vixscan = ["py.typed"]

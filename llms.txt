@@ -1,8 +1,8 @@
 # vixscan
 
-> A Python library that backtests one rule for shorting VIX futures after a volatility spike, and scans saved VIX option chains for quotes that
-> break pricing bounds. It is a testing instrument, not a trading system: on its 2007–2014 development period the rule met none of its 8 pass
-> criteria, and its 2015–2026 holdout is locked until a human runs it once.
+> A Python library that backtests rule-based ways to short VIX futures, one spec file per strategy, and scans saved VIX option chains for
+> quotes that break pricing bounds. It is a testing instrument, not a trading system: no strategy has met its pass criteria on the 2007–2014
+> development period, and the 2015–2026 holdout is locked until a human runs it, once per strategy.
 
 Run `python -m vixscan --help` for the commands. Market data is not in the repository; `python -m vixscan fetch` downloads it. Nothing here is
 financial advice.
@@ -14,8 +14,17 @@ financial advice.
 
 ## Rules and configuration
 
-- [config.yaml](config.yaml): every threshold, cost, period and grid value; the single source of the trading rules
+- [config.yaml](config.yaml): what every strategy shares: periods, data rules, contract choice, costs, evaluation settings
 - [vixscan/config.py](vixscan/config.py): the typed, validated form of that file
+- [strategies/post_spike.yaml](strategies/post_spike.yaml): short after a spike once the curve slopes upward
+- [strategies/premium_sign.yaml](strategies/premium_sign.yaml): short while the futures price is above a forecast of VIX at settlement
+
+## Strategies
+
+- [vixscan/strategies/base.py](vixscan/strategies/base.py): the strategy interface, the registry, spec loading and the shared state machine
+- [vixscan/strategies/post_spike.py](vixscan/strategies/post_spike.py): spike arming and the upward-curve signal
+- [vixscan/strategies/premium_sign.py](vixscan/strategies/premium_sign.py): the premium of each contract over a forecast of VIX at its settlement
+- [vixscan/arma.py](vixscan/arma.py): ARMA fitting by exact maximum likelihood and multi-step forecasts
 
 ## Pipeline
 
@@ -23,8 +32,7 @@ financial advice.
 - [vixscan/clean.py](vixscan/clean.py): parses and validates raw files, fails instead of filling gaps
 - [vixscan/sessions.py](vixscan/sessions.py): exchange calendar and the VX expiry rule
 - [vixscan/curve.py](vixscan/curve.py): front and second contract per session, inverted and upward flags
-- [vixscan/spike_signal.py](vixscan/spike_signal.py): the arm, signal, entry and exit state machine
-- [vixscan/backtest.py](vixscan/backtest.py): fills, P&L and the holdout lock
+- [vixscan/backtest.py](vixscan/backtest.py): the market as price arrays, batch fills, P&L and the holdout lock
 - [vixscan/evaluate.py](vixscan/evaluate.py): random-entry and upward-curve benchmarks, bootstrap, sensitivity grid, pass criteria
 - [vixscan/__main__.py](vixscan/__main__.py): the command line
 
@@ -42,11 +50,13 @@ financial advice.
 
 ## Tests
 
-- [test/test_signal.py](test/test_signal.py): state machine, fill timing, no lookahead
+- [test/test_signal.py](test/test_signal.py): state machine, fill timing, no lookahead, the fast machine against a session-by-session loop
+- [test/test_strategies.py](test/test_strategies.py): what every registered strategy must satisfy, and the premium rule
+- [test/test_arma.py](test/test_arma.py): likelihood against the dense Gaussian, forecasts against the recursion, parameter recovery
 - [test/test_backtest.py](test/test_backtest.py): three trades to the cent, contract choice, holdout lock
-- [test/test_data.py](test/test_data.py): expiry rule, rolls around holidays, parsing, cleaning, fetching, config validation
+- [test/test_data.py](test/test_data.py): expiry rule, rolls around holidays, parsing, cleaning, fetching, config and spec validation
 - [test/test_options.py](test/test_options.py): pricing, chain loading, planted arbitrage, put spreads
-- [test/test_evaluate.py](test/test_evaluate.py): statistics, decision rule, benchmarks, reports, checks on real data when present
+- [test/test_evaluate.py](test/test_evaluate.py): statistics, decision rule, the random-entry sampler, reports, checks on real data when present
 
 ## Optional
 

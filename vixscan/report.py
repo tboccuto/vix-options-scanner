@@ -28,7 +28,6 @@ TRADE_FMT = {"signal_date": None, "entry_date": None, "exit_date": None, "exit_r
              "entry": ".2f", "exit": ".2f", "net": "$", "ret": "%", "worst_loss": "$", "spy_ret": "%"}
 TRADE_NAMES = {"worst_loss": "worst loss open", "ret": "net return", "spy_ret": "SPY return"}
 BENCH_FMT = {"strategy": None, "trades": "d", "mean": "%", "per_session": "%"}
-GRID_FMT = {"vix_level": "g", "upward_closes": "d", "max_hold_sessions": "d", "n": "d", "mean": "%", "net_total": "$"}
 FINDING_FMT = {"kind": None, "root": None, "expiry": None, "legs": None, "edge": ".3f", "fees": ".2f", "net": ".2f", "needs_margin": None,
                "note": None}
 FORWARD_FMT = {"root": None, "expiry": None, "dte": "d", "pairs": "d", "forward": ".3f", "lo": ".3f", "hi": ".3f", "future": ".3f", "basis": "+.3f"}
@@ -96,16 +95,19 @@ def _caveats(quality:dict) -> str:
            "The rules were written knowing about 2018 and 2020. Few trades means wide error bars either way."]
   return '<div class="card"><ul>' + "".join(f"<li>{i}</li>" for i in items) + "</ul></div>"
 
-def write_run(cfg:Config, run:Run, curve:pd.DataFrame, fut:pd.DataFrame, quality:dict) -> pathlib.Path:
-  out, m, p = cfg.out/run.period.name, run.metrics, run.period
+# report=False writes the result files alone, for a sweep over many strategies where the charts would be most of the run time
+def write_run(cfg:Config, run:Run, curve:pd.DataFrame, quality:dict, report:bool=True) -> pathlib.Path:
+  spec, m, p = run.spec, run.metrics, run.period
+  out, strategy = cfg.out/spec.name/p.name, spec.strategy
   figs = out/"figs"
   out.mkdir(parents=True, exist_ok=True)
   run.trades.to_parquet(out/"trades.parquet", index=False)
   run.upward_trades.to_parquet(out/"upward_trades.parquet", index=False)
   run.grid.to_parquet(out/"grid.parquet", index=False)
-  results = {"period": p.name, "start": p.start, "end": p.end, "config": cfg.digest, "decision": run.decision, "exploratory": run.exploratory,
-             "checks": run.checks, "metrics": m, "at": now_utc()}
+  results = {"strategy": spec.name, "kind": spec.kind, "period": p.name, "start": p.start, "end": p.end, "config": spec.digest,
+             "decision": run.decision, "exploratory": run.exploratory, "checks": run.checks, "metrics": m, "info": run.info, "at": now_utc()}
   atomic_write(out/"results.json", json.dumps(results, indent=1, default=str).encode())
+  if not report: return out/"results.json"
   days = run.days[(run.days.date >= pd.Timestamp(p.start)) & (run.days.date <= pd.Timestamp(p.end))]
   tiles = [("trades", str(m["n"])), ("mean net return per trade", _pct(m["mean"])),
            ("net P&L, one mini contract", _cell(m.get("net_total", math.nan), "$")),
@@ -115,19 +117,20 @@ def write_run(cfg:Config, run:Run, curve:pd.DataFrame, fut:pd.DataFrame, quality
   values = [str(m["n"]), _pct(m["boot_pct"]), f"{m['random_beaten']*100:.1f}% beaten", per_day, _pct(m["spy"]["alpha"]), _pct(m["mean_ex_best"]),
             _pct(m["mean_stress"]), f"{m['grid_positive']} of {m['grid_size']}"]
   checks = pd.DataFrame({"criterion": list(run.checks), "met": ["yes" if v else "no" for v in run.checks.values()], "value": values})
-  bench = pd.DataFrame([{"strategy": "post-spike signal", "trades": m["n"], "mean": m["mean"], "per_session": m["ret_per_day"]},
+  bench = pd.DataFrame([{"strategy": spec.name, "trades": m["n"], "mean": m["mean"], "per_session": m["ret_per_day"]},
                         {"strategy": "plain upward curve", "trades": m["upward_n"], "mean": m["upward_mean"], "per_session": m["upward_ret_per_day"]},
                         {"strategy": "random entry, average", "trades": m["n"], "mean": m["random_mean"], "per_session": math.nan}])
   random_note = f"{len(run.random):,} simulations with the same trades per calendar year, exits, contract choice and costs."
   boot_note = f"{len(run.boot):,} resamples of the {m['n']} trades with replacement."
   random_marks = {"random average": m["random_mean"]}
   boot_marks = {f"{cfg.evaluate.bootstrap_pct:g}th percentile": m["boot_pct"], "zero": 0.0}
-  primary = (cfg.signal.vix_level, cfg.signal.upward_closes, cfg.trade.max_hold_sessions)
-  parts = [f"<h1>VIX post-spike futures signal: {html.escape(p.name)} period</h1>",
-           f'<p class="sub">{p.start} to {p.end} · config {cfg.digest[:12]} · generated {now_utc()}</p>', _verdict(run), _tiles(tiles),
+  grid_fmt = {**{k:"g" for k in spec.grid}, "n": "d", "mean": "%", "net_total": "$"}
+  parts = [f"<h1>{html.escape(spec.title)}: {html.escape(p.name)} period</h1>",
+           f'<p class="sub">{html.escape(spec.name)} · {p.start} to {p.end} · spec {spec.digest[:12]} · generated {now_utc()}</p>', _verdict(run),
+           _tiles(tiles),
            "<h2>Pass criteria</h2>", _table(checks, {"criterion": None, "met": None, "value": None}, left=("criterion",)),
            "<h2>Trades</h2>", _img(viz.trade_pnl(run.trades), figs/"trade_pnl.png"),
-           _img(viz.equity(run.trades, run.upward_trades), figs/"equity.png"),
+           _img(viz.equity(run.trades, spec.name, run.upward_trades), figs/"equity.png"),
            _table(run.trades, TRADE_FMT, TRADE_NAMES),
            "<h2>Benchmarks</h2>",
            _img(viz.mean_distribution(run.random, m["mean"], random_marks, "Mean return of randomly timed entries", random_note),
@@ -135,14 +138,17 @@ def write_run(cfg:Config, run:Run, curve:pd.DataFrame, fut:pd.DataFrame, quality
            _img(viz.mean_distribution(run.boot, None, boot_marks, "Bootstrapped mean net return per trade", boot_note), figs/"bootstrap.png"),
            _table(bench, BENCH_FMT, {"mean": "mean net return", "per_session": "return per session held"}),
            _img(viz.spy_scatter(run.trades, m["spy"]), figs/"spy.png"),
-           "<h2>Sensitivity</h2>", _img(viz.grid_heatmap(run.grid, primary), figs/"grid.png"),
-           _table(run.grid, GRID_FMT, {"n": "trades", "mean": "mean net return"}),
-           "<h2>Signals</h2>", _img(viz.signal_timeline(days, cfg), figs/"signals.png")]
+           "<h2>Sensitivity</h2>", _img(viz.grid_heatmap(run.grid, list(spec.grid), spec.primary(), strategy.labels), figs/"grid.png"),
+           _table(run.grid, grid_fmt, {"n": "trades", "mean": "mean net return", **strategy.labels}),
+           "<h2>Signals</h2>", _img(viz.signal_timeline(days, strategy.describe(spec.params)), figs/"signals.png")]
+  parts += [_img(viz.series_timeline(days, column, title), figs/f"{column}.png") for column, title in strategy.series.items()]
+  if run.info:
+    parts.append(_table(pd.DataFrame({"fitted": list(run.info), "value": [str(v) for v in run.info.values()]}), {"fitted": None, "value": None}))
   for start, end, title in EVENTS:
     if pd.Timestamp(start) >= pd.Timestamp(p.start) and pd.Timestamp(end) <= pd.Timestamp(p.end):
       parts.append(_img(viz.curve_event(curve, start, end, title, run.trades), figs/f"curve_{start[:4]}.png"))
   parts += ["<h2>Data and caveats</h2>", _caveats(quality)]
-  atomic_write(out/"report.html", _page(f"VIX signal {p.name}", "".join(parts)))
+  atomic_write(out/"report.html", _page(f"{spec.name} {p.name}", "".join(parts)))
   return out/"report.html"
 
 def _state_tiles(st:Status) -> str:

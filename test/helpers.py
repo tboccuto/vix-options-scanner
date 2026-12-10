@@ -1,13 +1,17 @@
 from __future__ import annotations
-import json, pathlib
+import datetime, json, pathlib
 import numpy as np, pandas as pd, yaml
+from scipy import signal
 from vixscan.config import Config, parse_config
 from vixscan.helpers import sha256, MONTH_CODES
 from vixscan.sessions import sessions, vx_expiry, contract_symbol
+from vixscan.strategies import Spec, parse_spec
+from vixscan.strategies.base import IDLE, ARMED, PENDING, OPEN
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 CAL = sessions("XCBF", "2004-01-01", "2028-12-31")
+D = datetime.date
 
 def make_config(root, **overrides) -> Config:
   doc = yaml.safe_load((REPO/"config.yaml").read_text())
@@ -15,6 +19,33 @@ def make_config(root, **overrides) -> Config:
     section, key = path.split("__")
     doc[section][key] = v
   return parse_config(doc, pathlib.Path(root))
+
+def make_spec(cfg:Config, name:str="post_spike", **params) -> Spec:
+  doc = yaml.safe_load((REPO/"strategies"/f"{name}.yaml").read_text())
+  doc["params"].update(params)
+  return parse_spec(name, doc, cfg)
+
+# the state machine stepped one session at a time: the reference the event-driven run_machine must match. stop(session, entry) says whether
+# the trade entered at `entry` sees a stop close on `session`. rows are [signal, entry, exit, reason, armed_on] as session indices
+def loop_machine(n:int, go, stop, need:int, max_hold:int, arm=None, arm_expiry:int=0) -> tuple[list, list, list]:
+  state, run, armed_at, entry, exit_at, reason = IDLE, 0, -1, -1, -1, "time"
+  states, signals, rows = [], [], []
+  for i in range(n):
+    run = run+1 if go[i] else 0
+    if state == PENDING and i == entry: state, exit_at, reason = OPEN, entry+max_hold, "time"
+    if state == OPEN:
+      if i == exit_at:
+        rows[-1][2:4] = [i, reason]
+        state = IDLE
+      elif stop(i, entry) and i+1 < exit_at: exit_at, reason = i+1, "stop"
+    if state == ARMED and i - armed_at > arm_expiry: state = IDLE
+    signals.append(False)
+    if state in (IDLE, ARMED) and arm is not None and arm[i]: state, armed_at = ARMED, i
+    elif (state == ARMED or (state == IDLE and arm is None)) and run >= need:
+      signals[-1], state, entry = True, PENDING, i+1
+      rows.append([i, i+1 if i+1 < n else None, None, "open", armed_at if arm is not None else None])
+    states.append(state)
+  return states, signals, rows
 
 def days(start:str, end:str) -> pd.DatetimeIndex: return CAL[(CAL >= start) & (CAL <= end)]
 
@@ -43,6 +74,30 @@ def synth(start:str, end:str, vix, regime) -> tuple[pd.DataFrame, pd.DataFrame]:
   hist = CAL[CAL.searchsorted(dates[0])-300:CAL.searchsorted(dates[0])]
   return fut, pd.DataFrame({"date": hist.append(dates), "open": np.r_[np.full(300, vix[0]), vix], "high": np.r_[np.full(300, vix[0]), vix],
                             "low": np.r_[np.full(300, vix[0]), vix], "close": np.r_[np.full(300, vix[0]), vix]})
+
+def world(seed=0, start="2016-06-01", end="2019-12-31", spike_every=70):
+  rng = np.random.default_rng(seed)
+  n = len(CAL[(CAL >= start) & (CAL <= end)])
+  vix, regime = 14 + rng.random(n)*4, np.ones(n, dtype=int)
+  for a in range(40, n-30, spike_every):
+    width = int(rng.integers(3, 9))
+    vix[a:a+width], regime[a:a+width] = 35 + rng.random(width)*20, -1
+    vix[a+width:a+width+3], regime[a+width:a+width+3] = 22.0, 0
+  fut, v = synth(start, end, vix, regime)
+  fut["settle"] = fut.settle + rng.normal(0, 0.4, len(fut)).round(2)*(~fut.is_final)
+  fut["high"] = fut.settle + rng.random(len(fut))
+  spy = pd.DataFrame({"date": v.date, "close": 100.0, "adj_close": 100*np.exp(np.cumsum(rng.normal(0.0003, 0.01, len(v))))})
+  return fut, v, spy
+
+def small_cfg(root, **kw):
+  return make_config(root, **{"periods__dev": [D(2017, 1, 1), D(2018, 12, 31)], "periods__holdout": [D(2019, 1, 1), D(2019, 12, 31)],
+                              "data__required_from": D(2016, 6, 1), "evaluate__n_random": 300, "evaluate__n_bootstrap": 500, **kw})
+
+# VIX closes back to `start`, an AR(1) around 16, in place of the 300 flat sessions synth() puts before the first future
+def with_history(vix:pd.DataFrame, start:str, seed:int=0) -> pd.DataFrame:
+  dates = CAL[(CAL >= start) & (CAL < vix.date[300])]
+  close = 16 + signal.lfilter([1.0], [1.0, -0.97], np.random.default_rng(seed).normal(0, 0.6, len(dates)))
+  return pd.concat([pd.DataFrame({"date": dates, "open": close, "high": close, "low": close, "close": close}), vix.iloc[300:]], ignore_index=True)
 
 def set_price(fut:pd.DataFrame, contract:str, date:str, settle:float|None=None, high:float|None=None) -> None:
   hit = (fut.contract == contract) & (fut.date == pd.Timestamp(date))
