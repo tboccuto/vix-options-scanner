@@ -45,9 +45,9 @@ def atomic_write(path:pathlib.Path, data:bytes) -> None:
   with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f: f.write(data)
   pathlib.Path(f.name).replace(path)
 
-def append_jsonl(path:pathlib.Path, rec:dict[str, Any]) -> None:
+def append_jsonl(path:pathlib.Path, *recs:dict[str, Any]) -> None:
   path.parent.mkdir(parents=True, exist_ok=True)
-  with open(path, "a") as f: f.write(json.dumps(rec, sort_keys=True, default=str)+"\n")
+  with open(path, "a") as f: f.write("".join(json.dumps(rec, sort_keys=True, default=str)+"\n" for rec in recs))
 
 def read_jsonl(path:pathlib.Path) -> list[dict[str, Any]]:
   if not path.exists(): return []

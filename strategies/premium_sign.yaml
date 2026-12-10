@@ -1,0 +1,14 @@
+kind: premium_sign
+title: Short while the estimated VIX premium is positive
+params:
+  fit_start: 1990-01-02
+  fit_end: 2003-12-31
+  ar: 2
+  ma: 2
+  threshold: 0.0
+  positive_closes: 2
+  max_hold_sessions: 15
+grid:
+  positive_closes: [1, 2, 3]
+  max_hold_sessions: [10, 15, 20]
+min_positive_grid: 8

@@ -95,9 +95,8 @@ def term_structure(fut:pd.DataFrame, dates:Sequence[str], title:str, theme:str="
   _legend(ax, th, loc="lower left", bbox_to_anchor=(0, 1.01), ncols=5)
   return fig
 
-def signal_timeline(days:pd.DataFrame, cfg, holdout_start=None, theme:str="light") -> Figure:
-  fig, (ax,), th = _figure("VIX close with armed periods and signals", f"Armed after a close at or above {cfg.signal.vix_level:g} that is "
-                           f"{cfg.signal.median_mult:g}x the prior-year median with an inverted curve. Log scale.", size=(9.0, 4.2), theme=theme)
+def signal_timeline(days:pd.DataFrame, subtitle:str, holdout_start=None, theme:str="light") -> Figure:
+  fig, (ax,), th = _figure("VIX close with armed periods and signals", f"{subtitle} Log scale.", size=(9.0, 4.2), theme=theme)
   _spans(ax, days.date, (days.state == "armed").to_numpy(), th["series"][0], alpha=0.14)
   ax.plot(days.date, days.vix, color=th["series"][0], linewidth=1.3)
   sig = days[days.signal]
@@ -128,12 +127,12 @@ def trade_pnl(trades:pd.DataFrame, title:str="Net P&L and worst in-trade loss pe
   _legend(ax, th, loc="lower left", bbox_to_anchor=(0, 1.01))
   return fig
 
-def equity(trades:pd.DataFrame, upward:pd.DataFrame|None=None, theme:str="light") -> Figure:
+def equity(trades:pd.DataFrame, name:str, upward:pd.DataFrame|None=None, theme:str="light") -> Figure:
   fig, (ax,), th = _figure("Cumulative net P&L by exit date", "One Mini VIX contract short per trade, after costs.", size=(9.0, 4.0), theme=theme)
-  for df, name, color in ((trades, "post-spike signal", th["series"][0]), (upward, "plain upward curve", th["series"][1])):
+  for df, label, color in ((trades, name, th["series"][0]), (upward, "plain upward curve", th["series"][1])):
     if df is None or not len(df): continue
-    ax.step(df.exit_date, df.net.cumsum(), where="post", color=color, linewidth=2, label=name)
-    ax.annotate(f"{name} {dollars(df.net.sum(), 0)}", (df.exit_date.iloc[-1], df.net.sum()), xytext=(6, 0), textcoords="offset points", fontsize=8,
+    ax.step(df.exit_date, df.net.cumsum(), where="post", color=color, linewidth=2, label=label)
+    ax.annotate(f"{label} {dollars(df.net.sum(), 0)}", (df.exit_date.iloc[-1], df.net.sum()), xytext=(6, 0), textcoords="offset points", fontsize=8,
                 color=th["ink2"], va="center", family=FONT)
   ax.axhline(0, color=th["axis"], linewidth=1)
   ax.yaxis.set_major_formatter(dollars)
@@ -154,17 +153,19 @@ def mean_distribution(values:np.ndarray, actual:float|None, marks:dict[str, floa
   ax.set_ylabel("simulations", fontsize=8.5, color=th["ink2"], family=FONT)
   return fig
 
-def grid_heatmap(grid:pd.DataFrame, primary:tuple[float, int, int], theme:str="light") -> Figure:
-  holds = sorted(grid.max_hold_sessions.unique())
-  fig, axes, th = _figure("Mean net return per trade across the sensitivity grid",
-                          "Each cell is one setting, with its trade count below the mean. The outlined cell is the primary rule. "
-                          "A fragility check, never a way to pick settings.", size=(9.0, 3.9), ncols=len(holds), sharey=True, theme=theme)
+# axes are the grid's parameter names: the first runs across, the second down, a third makes one panel per value
+def grid_heatmap(grid:pd.DataFrame, axes:Sequence[str], primary:dict, labels:dict[str, str], theme:str="light") -> Figure:
+  xs, ys, panel = axes[0], axes[1] if len(axes) > 1 else None, axes[2] if len(axes) > 2 else None
+  panels = sorted(grid[panel].unique()) if panel else [None]
+  fig, figaxes, th = _figure("Mean net return per trade across the sensitivity grid",
+                             "Each cell is one setting, with its trade count below the mean. The outlined cell is the primary rule. "
+                             "A fragility check, never a way to pick settings.", size=(9.0, 3.9), ncols=len(panels), sharey=True, theme=theme)
   fig.subplots_adjust(top=0.74, bottom=0.14)
   lim = max(float(np.nanmax(np.abs(grid["mean"]))) if grid["mean"].notna().any() else 0.0, 1e-9)
   cmap, norm = LinearSegmentedColormap.from_list("poles", th["poles"]).with_extremes(bad=th["surface"]), TwoSlopeNorm(0.0, -lim, lim)
-  for ax, hold in zip(axes, holds):
-    g = grid[grid.max_hold_sessions == hold]
-    m, n = g.pivot(index="upward_closes", columns="vix_level", values="mean"), g.pivot(index="upward_closes", columns="vix_level", values="n")
+  for ax, value in zip(figaxes, panels):
+    g = (grid if panel is None else grid[grid[panel] == value]).assign(_row=lambda d: d[ys] if ys else "")
+    m, n = g.pivot(index="_row", columns=xs, values="mean"), g.pivot(index="_row", columns=xs, values="n")
     ax.imshow(np.ma.masked_invalid(m.to_numpy()), cmap=cmap, norm=norm, aspect="auto")
     ax.grid(False)
     ax.spines["bottom"].set_visible(False)
@@ -172,18 +173,32 @@ def grid_heatmap(grid:pd.DataFrame, primary:tuple[float, int, int], theme:str="l
       strong = val == val and abs(val) > 0.55*lim
       label = "no trades" if val != val else f"{val*100:+.2f}%\nn={int(n.to_numpy()[i, j])}"
       ax.text(j, i, label, ha="center", va="center", fontsize=8.5, family=FONT, color="#ffffff" if strong else th["ink"])
-      if (m.columns[j], m.index[i], hold) == primary:
+      if {xs: m.columns[j], **({ys: m.index[i]} if ys else {}), **({panel: value} if panel else {})} == primary:
         ax.add_patch(Rectangle((j-0.47, i-0.47), 0.94, 0.94, fill=False, edgecolor=th["ink"], linewidth=1.6))
     ax.set_xticks(range(len(m.columns)), [f"{c:g}" for c in m.columns])
-    ax.set_yticks(range(len(m.index)), [str(i) for i in m.index])
-    ax.set_title(f"hold up to {hold} sessions", fontsize=9, color=th["ink2"], family=FONT, loc="left")
-    ax.set_xlabel("VIX arming level", fontsize=8.5, color=th["ink2"], family=FONT)
+    ax.set_yticks(range(len(m.index)), [f"{i:g}" if ys else "" for i in m.index])
+    if panel: ax.set_title(f"{labels.get(panel, panel)}: {value:g}", fontsize=9, color=th["ink2"], family=FONT, loc="left")
+    ax.set_xlabel(labels.get(xs, xs), fontsize=8.5, color=th["ink2"], family=FONT)
     # 2px surface gap between cells
     ax.set_xticks(np.arange(-0.5, len(m.columns)), minor=True)
     ax.set_yticks(np.arange(-0.5, len(m.index)), minor=True)
     ax.grid(which="minor", color=th["surface"], linewidth=2)
     ax.tick_params(which="minor", length=0)
-  axes[0].set_ylabel("upward closes required", fontsize=8.5, color=th["ink2"], family=FONT)
+  if ys: figaxes[0].set_ylabel(labels.get(ys, ys), fontsize=8.5, color=th["ink2"], family=FONT)
+  return fig
+
+# one of a strategy's own per-session series, with the sessions it signalled on
+def series_timeline(days:pd.DataFrame, column:str, title:str, theme:str="light") -> Figure:
+  fig, (ax,), th = _figure(title, "Dots mark the sessions a signal fired on.", size=(9.0, 4.2), theme=theme)
+  ax.axhline(0.0, color=th["axis"], linewidth=1)
+  ax.plot(days.date, days[column], color=th["series"][0], linewidth=1.2)
+  sig = days[days.signal]
+  ax.plot(sig.date, sig[column], linestyle="none", marker="o", markersize=4.5, color=th["series"][1], markeredgecolor=th["surface"],
+          markeredgewidth=1.0, zorder=3)
+  _dates(ax)
+  handles = [Line2D([], [], color=th["series"][0], linewidth=1.2, label=column.replace("_", " ")),
+             Line2D([], [], linestyle="none", marker="o", color=th["series"][1], markersize=5, label=f"signal ({len(sig)})")]
+  _legend(ax, th, handles, loc="lower left", bbox_to_anchor=(0, 1.01))
   return fig
 
 def spy_scatter(trades:pd.DataFrame, reg:dict, theme:str="light") -> Figure:
