@@ -1,0 +1,54 @@
+# vixscan
+
+> A Python library that backtests one rule for shorting VIX futures after a volatility spike, and scans saved VIX option chains for quotes that
+> break pricing bounds. It is a testing instrument, not a trading system: on its 2007–2014 development period the rule met none of its 8 pass
+> criteria, and its 2015–2026 holdout is locked until a human runs it once.
+
+Run `python -m vixscan --help` for the commands. Market data is not in the repository; `python -m vixscan fetch` downloads it. Nothing here is
+financial advice.
+
+## Start here
+
+- [AGENTS.md](AGENTS.md): instructions for an AI agent working in this repository, including the rules that must not be broken
+- [README.md](README.md): what the project is, where it stands, how to install and run it, how the spec was interpreted
+
+## Rules and configuration
+
+- [config.yaml](config.yaml): every threshold, cost, period and grid value; the single source of the trading rules
+- [vixscan/config.py](vixscan/config.py): the typed, validated form of that file
+
+## Pipeline
+
+- [vixscan/fetch.py](vixscan/fetch.py): downloads Cboe futures and index history, stores each file unchanged with a hash
+- [vixscan/clean.py](vixscan/clean.py): parses and validates raw files, fails instead of filling gaps
+- [vixscan/sessions.py](vixscan/sessions.py): exchange calendar and the VX expiry rule
+- [vixscan/curve.py](vixscan/curve.py): front and second contract per session, inverted and upward flags
+- [vixscan/spike_signal.py](vixscan/spike_signal.py): the arm, signal, entry and exit state machine
+- [vixscan/backtest.py](vixscan/backtest.py): fills, P&L and the holdout lock
+- [vixscan/evaluate.py](vixscan/evaluate.py): random-entry and upward-curve benchmarks, bootstrap, sensitivity grid, pass criteria
+- [vixscan/__main__.py](vixscan/__main__.py): the command line
+
+## Options
+
+- [vixscan/black76.py](vixscan/black76.py): Black-76 price, delta, vega and implied volatility on the matching future
+- [vixscan/chain.py](vixscan/chain.py): loads a saved option chain from JSON or CSV
+- [vixscan/scanner.py](vixscan/scanner.py): parity forwards, no-arbitrage checks at bid and ask, smile residuals, put spreads within budget
+
+## Output
+
+- [vixscan/viz.py](vixscan/viz.py): matplotlib charts
+- [vixscan/report.py](vixscan/report.py): self-contained HTML reports
+- [runs/log.jsonl](runs/log.jsonl): append-only record of every evaluation run
+
+## Tests
+
+- [test/test_signal.py](test/test_signal.py): state machine, fill timing, no lookahead
+- [test/test_backtest.py](test/test_backtest.py): three trades to the cent, contract choice, holdout lock
+- [test/test_data.py](test/test_data.py): expiry rule, rolls around holidays, parsing, cleaning, fetching, config validation
+- [test/test_options.py](test/test_options.py): pricing, chain loading, planted arbitrage, put spreads
+- [test/test_evaluate.py](test/test_evaluate.py): statistics, decision rule, benchmarks, reports, checks on real data when present
+
+## Optional
+
+- [docs/RESEARCH.md](docs/RESEARCH.md): what the published literature says about the trade and about VIX options, with each claim marked as read, secondhand or unverified
+- [pyproject.toml](pyproject.toml): dependencies, ruff and mypy settings
