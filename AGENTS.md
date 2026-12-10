@@ -20,7 +20,7 @@ development period (2007–2014). When someone asks whether a strategy works, ru
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[spy,linting,testing]'
-.venv/bin/python -m pytest      # 165 tests, about 12 seconds
+.venv/bin/python -m pytest      # 165 tests, about 7 seconds
 .venv/bin/ruff check .
 .venv/bin/mypy
 ```
