@@ -1,5 +1,5 @@
 from __future__ import annotations
-import math
+import functools, math
 from dataclasses import dataclass
 import numpy as np
 from scipy import linalg, optimize, signal
@@ -63,16 +63,22 @@ def _start(y:np.ndarray, p:int, q:int) -> np.ndarray:
   if ar is None or ma is None: return np.r_[y.mean(), np.zeros(p+q)]
   return np.r_[y.mean(), np.arctanh(np.clip(ar, -0.999, 0.999)), np.arctanh(np.clip(ma, -0.999, 0.999))]
 
-# exact Gaussian maximum likelihood with the mean, sigma2 concentrated out
-def fit(y:np.ndarray, p:int, q:int) -> Arma:
-  y = np.asarray(y, dtype=float)
-  if len(y) < 10*(p+q+1) + LONG_AR or np.isnan(y).any(): raise DataError(f"ARMA({p},{q}) needs more than {len(y)} clean observations")
+# strategies that share a fit window share one fit
+@functools.lru_cache(maxsize=32)
+def _fit(sample:bytes, p:int, q:int) -> Arma:
+  y = np.frombuffer(sample)
   def cost(x:np.ndarray) -> float: return -loglike(y, *_unpack(x, p, q))[0]/len(y)
   starts = [_start(y, p, q), np.r_[y.mean(), np.zeros(p+q)]]
   best = min((optimize.minimize(cost, x0, method="BFGS", options={"gtol": 1e-8}) for x0 in starts), key=lambda res: res.fun)
   mu, phi, theta = _unpack(best.x, p, q)
   ll, sigma2 = loglike(y, mu, phi, theta)
   return Arma(mu, tuple(float(v) for v in phi), tuple(float(v) for v in theta), sigma2, ll, len(y))
+
+# exact Gaussian maximum likelihood with the mean, sigma2 concentrated out
+def fit(y:np.ndarray, p:int, q:int) -> Arma:
+  y = np.ascontiguousarray(y, dtype=float)
+  if len(y) < 10*(p+q+1) + LONG_AR or np.isnan(y).any(): raise DataError(f"ARMA({p},{q}) needs more than {len(y)} clean observations")
+  return _fit(y.tobytes(), p, q)
 
 # rows are sessions, columns y[t]-mu, ..., y[t-p+1]-mu, e[t], ..., e[t-q+1]: all a forecast made at t reads. early rows are nan
 def state(y:np.ndarray, m:Arma) -> np.ndarray:
