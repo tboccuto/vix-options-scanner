@@ -1,0 +1,77 @@
+[project]
+name = "vixscan"
+version = "0.1.0"
+description = "Post-spike VIX futures signal backtest and VIX option mispricing scanner"
+requires-python = ">=3.11"
+dependencies = ["numpy", "pandas", "scipy", "pyarrow", "pyyaml", "matplotlib", "exchange_calendars"]
+
+[project.optional-dependencies]
+spy = ["yfinance"]
+linting = ["ruff", "mypy", "types-PyYAML"]
+testing = ["pytest"]
+
+[project.scripts]
+vixscan = "vixscan.__main__:main"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["vixscan"]
+
+[tool.setuptools.package-data]
+vixscan = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
+[tool.mypy]
+warn_unused_configs = true
+files = ["vixscan"]
+ignore_missing_imports = true
+check_untyped_defs = true
+explicit_package_bases = true
+warn_unreachable = true
+warn_redundant_casts = true
+strict_equality = true
+warn_unused_ignores = true
+
+[tool.ruff]
+preview = true
+target-version = "py311"
+line-length = 150
+indent-width = 2
+exclude = [".git/", ".venv/", "data/", "out/"]
+
+[tool.ruff.lint]
+select = [
+  "F",
+  "W6",
+  "E71",
+  "E72",
+  "E112",
+  "E113",
+  "E203",
+  "E272",
+  "E275",
+  "E303",
+  "E304",
+  "E501",
+  "E702",
+  "E703",
+  "E731",
+  "W191",
+  "W291",
+  "W293",
+  "UP039",
+  "C416",
+  "RET506",
+  "RET507",
+  "A",
+  "FURB110",
+  "RUF018",
+]
+
+[tool.ruff.format]
+exclude = ["*"]
