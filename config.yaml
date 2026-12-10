@@ -14,20 +14,14 @@ data:
     - CFE_G09_VX.csv@2008-04-21
     - CFE_Q09_VX.csv@2008-10-30
     - CFE_G14_VX.csv@2013-05-28
+  min_vix_history: 252
+  vix_missing_sessions: [1991-03-01, 1997-01-31, 1997-11-26, 1999-12-31, 2001-09-11, 2001-09-12, 2001-09-13, 2001-09-14]
 
 curve:
   f1_min_sessions: 5
 
-signal:
-  vix_level: 25.0
-  median_mult: 1.5
-  median_window: 252
-  arm_expiry_sessions: 60
-  upward_closes: 2
-
 trade:
   min_calendar_days: 35
-  max_hold_sessions: 15
   multiplier: 100.0
   tick: 0.05
 
@@ -42,12 +36,6 @@ evaluate:
   min_trades: 15
   bootstrap_pct: 5.0
   random_beat_pct: 95.0
-  min_positive_grid: 22
-
-grid:
-  vix_level: [22.0, 25.0, 30.0]
-  upward_closes: [1, 2, 3]
-  max_hold_sessions: [10, 15, 20]
 
 options:
   multiplier: 100.0
